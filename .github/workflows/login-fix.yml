@@ -1,5 +1,6 @@
 name: Build login fix
-on: workflow_dispatch
+on:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -8,97 +9,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: lanyeeee/jmcomic-downloader
-          ref: f0cdd724af6892002f2fb7be883b88832cebe7e9
           persist-credentials: false
-      - name: Apply profile fix
-        shell: bash
-        run: |
-          git apply --ignore-space-change - <<'PATCH'
-          --- a/src-tauri/src/jm_client.rs
-          +++ b/src-tauri/src/jm_client.rs
-          @@ -193,9 +193,8 @@
-                   // 解密data字段
-                   let data = decrypt_data(ts, data)?;
-                   // 尝试将解密后的data字段解析为GetUserProfileRespData
-          -        let mut user_profile = serde_json::from_str::<GetUserProfileRespData>(&data).wrap_err(
-          -            format!("将解密后的data字段解析为GetUserProfileRespData失败: {data}"),
-          -        )?;
-          +        let mut user_profile = serde_json::from_str::<GetUserProfileRespData>(&data)
-          +            .wrap_err("解析用户资料失败")?;
-                   user_profile.photo = format!("https://{IMAGE_DOMAIN}/media/users/{}", user_profile.photo);
-           
-                   Ok(user_profile)
-          @@ -233,9 +232,8 @@
-                   // 解密data字段
-                   let data = decrypt_data(ts, data)?;
-                   // 尝试将解密后的data字段解析为GetUserProfileRespData
-          -        let mut user_profile = serde_json::from_str::<GetUserProfileRespData>(&data).wrap_err(
-          -            format!("将解密后的data字段解析为GetUserProfileRespData失败: {data}"),
-          -        )?;
-          +        let mut user_profile = serde_json::from_str::<GetUserProfileRespData>(&data)
-          +            .wrap_err("解析用户资料失败")?;
-                   user_profile.photo = format!("https://{IMAGE_DOMAIN}/media/users/{}", user_profile.photo);
-           
-                   Ok(user_profile)
-          --- a/src-tauri/src/responses/get_user_profile_resp_data.rs
-          +++ b/src-tauri/src/responses/get_user_profile_resp_data.rs
-          @@ -11,6 +11,7 @@
-               pub email: String,
-               pub emailverified: String,
-               pub photo: String,
-          +    #[serde(default, deserialize_with = "deserialize_fname")]
-               pub fname: String,
-               pub gender: String,
-               pub message: Option<String>,
-          @@ -38,3 +39,36 @@
-               #[serde(rename = "invited_cnt")]
-               pub invited_cnt: String,
-           }
-          +
-          +fn deserialize_fname<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-          +    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
-          +}
-          +
-          +#[cfg(test)]
-          +mod profile_tests {
-          +    use super::GetUserProfileRespData as Profile;
-          +    use serde_json::{from_value, json};
-          +
-          +    #[test]
-          +    fn profile_fname_compatibility() {
-          +        let mut data = json!({
-          +            "uid":"42","username":"test","email":"test@example.org","emailverified":"yes",
-          +            "photo":"test.jpg","gender":"Male","message":null,"coin":"5","album_favorites":1,
-          +            "s":"dummy","level_name":"test","level":1,"nextLevelExp":100,"exp":"5",
-          +            "expPercent":5.0,"badges":[],"album_favorites_max":100,"ad_free":false,
-          +            "charge":"1/30","jar":"0/1","invitation_qrcode":"","invitation_url":"","invited_cnt":"0"
-          +        });
-          +        let parsed = from_value::<Profile>(data.clone()).unwrap();
-          +        assert_eq!(parsed.fname, "");
-          +        assert_eq!(parsed.coin, 5);
-          +        data["fname"] = json!(null);
-          +        assert_eq!(from_value::<Profile>(data.clone()).unwrap().fname, "");
-          +        data["fname"] = json!("Alice");
-          +        assert_eq!(from_value::<Profile>(data.clone()).unwrap().fname, "Alice");
-          +        data["fname"] = json!(123);
-          +        assert!(from_value::<Profile>(data.clone()).is_err());
-          +        data.as_object_mut().unwrap().remove("fname");
-          +        data.as_object_mut().unwrap().remove("uid");
-          +        assert!(from_value::<Profile>(data).is_err());
-          +    }
-          +}
-          PATCH
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - uses: pnpm/action-setup@v4
       - run: rustup default stable
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tauri build --no-bundle
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib profile_fname_compatibility
+      - name: Build Windows portable executable
+        run: pnpm tauri build --no-bundle
+      - name: Test profile parsing
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib profile_fname_compatibility
+      - name: Prepare portable package
+        run: |
+          New-Item -ItemType Directory -Path portable
+          Copy-Item src-tauri/target/release/jmcomic-downloader.exe portable/ -ErrorAction Stop
+          Copy-Item LICENSE portable/ -ErrorAction Stop
       - uses: actions/upload-artifact@v4
         with:
           name: jmcomic-fixed-windows-x64
-          path: src-tauri/target/release/jmcomic-downloader.exe
+          path: portable/
           if-no-files-found: error
